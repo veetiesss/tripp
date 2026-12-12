@@ -1,0 +1,837 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>ULTRA 2D TRIP + GENERATIVE AUDIO</title>
+  <style>
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #040409;
+      cursor: crosshair;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    canvas {
+      display: block;
+    }
+    #audioBtn {
+      position: fixed;
+      top: 14px;
+      right: 14px;
+      z-index: 10;
+      padding: 8px 14px;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      border-radius: 999px;
+      background: rgba(10, 12, 24, 0.72);
+      color: #f8fafc;
+      font-size: 13px;
+      cursor: pointer;
+      backdrop-filter: blur(6px);
+      transition: transform 0.12s ease, border-color 0.2s ease;
+    }
+    #audioBtn:hover {
+      transform: scale(1.04);
+      border-color: rgba(244, 63, 94, 0.8);
+    }
+  </style>
+</head>
+<body>
+  <button id="audioBtn">Звук: ВКЛ (кликни по экрану)</button>
+  <canvas id="canvas"></canvas>
+
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const audioBtn = document.getElementById('audioBtn');
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // ==========================================
+    // 1. WEB AUDIO: ГЕНЕРАТИВНАЯ МУЗЫКА + ЗВУКИ
+    // ==========================================
+    let audioCtx = null;
+    let masterGain = null;
+    let delayNode = null;
+    let delayFeedback = null;
+    let isAudioMuted = false;
+    let stepTimer = 0;
+    let baseFreq = 110;
+
+    const waveTypes = ['sine', 'triangle', 'sawtooth', 'square'];
+    // Странные интервалы (полутоны с диссонансами и микро-сдвигами)
+    const weirdScaleSemitones = [0, 1, 3, 6, 7, 10, 11, 13, 15, 18, 22, 24];
+
+    function initAudio() {
+      if (audioCtx) return;
+
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioContextClass();
+
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.22;
+
+      // Психоделическое эхо (delay + feedback)
+      delayNode = audioCtx.createDelay(1.5);
+      delayNode.delayTime.value = 0.28;
+
+      delayFeedback = audioCtx.createGain();
+      delayFeedback.gain.value = 0.45;
+
+      const delayFilter = audioCtx.createBiquadFilter();
+      delayFilter.type = 'bandpass';
+      delayFilter.frequency.value = 950;
+      delayFilter.Q.value = 1.8;
+
+      delayNode.connect(delayFilter);
+      delayFilter.connect(delayFeedback);
+      delayFeedback.connect(delayNode);
+      delayNode.connect(masterGain);
+
+      masterGain.connect(audioCtx.destination);
+      updateAudioButtonText();
+    }
+
+    function updateAudioButtonText() {
+      if (!audioCtx) {
+        audioBtn.textContent = 'Звук: ждёт клик';
+        return;
+      }
+      audioBtn.textContent = isAudioMuted ? 'Звук: ВЫКЛ' : 'Звук: ВКЛ';
+    }
+
+    audioBtn.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      initAudio();
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+      isAudioMuted = !isAudioMuted;
+      if (masterGain) {
+        masterGain.gain.setTargetAtTime(isAudioMuted ? 0 : 0.22, audioCtx.currentTime, 0.03);
+      }
+      updateAudioButtonText();
+    });
+
+    function createNoiseBuffer(durationSec = 0.4) {
+      const length = Math.floor(audioCtx.sampleRate * durationSec);
+      const buffer = audioCtx.createBuffer(1, length, audioCtx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < length; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      return buffer;
+    }
+
+    // Один случайный шаг фоновой «ебанутой» музыки
+    function triggerWeirdMusicStep() {
+      if (!audioCtx || isAudioMuted || audioCtx.state !== 'running') return;
+
+      const now = audioCtx.currentTime;
+      const semitone = weirdScaleSemitones[Math.floor(Math.random() * weirdScaleSemitones.length)];
+      const detuneCents = (Math.random() - 0.5) * 90; // лёгкая расстройка для «плывущего» эффекта
+      const freq = baseFreq * Math.pow(2, semitone / 12);
+
+      const osc = audioCtx.createOscillator();
+      osc.type = waveTypes[Math.floor(Math.random() * waveTypes.length)];
+      osc.frequency.setValueAtTime(freq, now);
+      osc.detune.setValueAtTime(detuneCents, now);
+
+      // Иногда нота резко «съезжает»
+      if (Math.random() < 0.35) {
+        const slideTarget = freq * (Math.random() < 0.5 ? 0.5 : 1.5);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(35, slideTarget), now + 0.16);
+      }
+
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = Math.random() < 0.5 ? 'lowpass' : 'bandpass';
+      filter.frequency.setValueAtTime(220 + Math.random() * 2400, now);
+      filter.Q.value = 1.5 + Math.random() * 8;
+
+      const env = audioCtx.createGain();
+      const noteLen = 0.08 + Math.random() * 0.22;
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(0.14 + Math.random() * 0.14, now + 0.015);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + noteLen);
+
+      const panner = audioCtx.createStereoPanner ? audioCtx.createStereoPanner() : null;
+      if (panner) {
+        panner.pan.setValueAtTime((Math.random() - 0.5) * 1.8, now);
+      }
+
+      osc.connect(filter);
+      filter.connect(env);
+
+      if (panner) {
+        env.connect(panner);
+        panner.connect(masterGain);
+        panner.connect(delayNode);
+      } else {
+        env.connect(masterGain);
+        env.connect(delayNode);
+      }
+
+      osc.start(now);
+      osc.stop(now + noteLen + 0.03);
+
+      // Редкий случайный «глитч-импульс» или басовый удар
+      if (Math.random() < 0.22) {
+        const sub = audioCtx.createOscillator();
+        const subGain = audioCtx.createGain();
+        sub.type = 'sine';
+        sub.frequency.setValueAtTime(140 + Math.random() * 90, now);
+        sub.frequency.exponentialRampToValueAtTime(32, now + 0.18);
+        subGain.gain.setValueAtTime(0.28, now);
+        subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.2);
+        sub.connect(subGain);
+        subGain.connect(masterGain);
+        sub.start(now);
+        sub.stop(now + 0.22);
+      }
+    }
+
+    // Странный звук при клике на экран (позиция клика влияет на высоту и панораму)
+    function triggerClickWeirdSound(x, y) {
+      initAudio();
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+      if (isAudioMuted) return;
+
+      const now = audioCtx.currentTime;
+      const normX = Math.max(0, Math.min(1, x / canvas.width));
+      const normY = Math.max(0, Math.min(1, y / canvas.height));
+
+      // Сдвигаем базовую тональность фоновой музыки при клике
+      baseFreq = 65 + normY * 190 + (Math.random() - 0.5) * 40;
+      if (delayNode) {
+        delayNode.delayTime.setTargetAtTime(0.12 + normX * 0.45, now, 0.04);
+      }
+
+      // Слой 1: скользящий «лазер/свист/сирена»
+      const osc1 = audioCtx.createOscillator();
+      osc1.type = waveTypes[Math.floor(Math.random() * waveTypes.length)];
+      const startF = 180 + normX * 1400 + Math.random() * 500;
+      const endF = Math.random() < 0.5 ? startF * (1.8 + Math.random() * 2) : Math.max(45, startF * 0.22);
+
+      osc1.frequency.setValueAtTime(startF, now);
+      osc1.frequency.exponentialRampToValueAtTime(endF, now + 0.24 + Math.random() * 0.25);
+
+      const g1 = audioCtx.createGain();
+      g1.gain.setValueAtTime(0.001, now);
+      g1.gain.linearRampToValueAtTime(0.24, now + 0.01);
+      g1.gain.exponentialRampToValueAtTime(0.0001, now + 0.45);
+
+      // Слой 2: кольцевая/металлический диссонанс
+      const osc2 = audioCtx.createOscillator();
+      osc2.type = 'sawtooth';
+      osc2.frequency.setValueAtTime(startF * (1.18 + Math.random() * 0.6), now);
+      osc2.frequency.exponentialRampToValueAtTime(Math.max(50, endF * 1.37), now + 0.28);
+
+      const g2 = audioCtx.createGain();
+      g2.gain.setValueAtTime(0.14, now);
+      g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+
+      // Слой 3: короткий фильтрованный треск шума
+      const noise = audioCtx.createBufferSource();
+      noise.buffer = createNoiseBuffer(0.18);
+      const bandpass = audioCtx.createBiquadFilter();
+      bandpass.type = 'bandpass';
+      bandpass.frequency.setValueAtTime(600 + normY * 3200, now);
+      bandpass.Q.value = 4 + Math.random() * 10;
+
+      const gn = audioCtx.createGain();
+      gn.gain.setValueAtTime(0.22, now);
+      gn.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+
+      const panner = audioCtx.createStereoPanner ? audioCtx.createStereoPanner() : null;
+      if (panner) {
+        panner.pan.setValueAtTime((normX - 0.5) * 1.9, now);
+      }
+
+      const outTarget = panner || masterGain;
+      if (panner) {
+        panner.connect(masterGain);
+        panner.connect(delayNode);
+      }
+
+      osc1.connect(g1);
+      g1.connect(outTarget);
+      osc2.connect(g2);
+      g2.connect(outTarget);
+      noise.connect(bandpass);
+      bandpass.connect(gn);
+      gn.connect(outTarget);
+
+      osc1.start(now);
+      osc1.stop(now + 0.48);
+      osc2.start(now);
+      osc2.stop(now + 0.32);
+      noise.start(now);
+      noise.stop(now + 0.18);
+    }
+
+    // ==========================================
+    // 2. ВИЗУАЛЬНЫЙ ТРИП + МУТИРУЮЩИЕ ФИГУРЫ
+    // ==========================================
+    let time = 0;
+    let glitchTimer = 0;
+    let invertTimer = 0;
+    let shockwave = 0;
+
+    const pointer = {
+      x: canvas.width / 2,
+      y: canvas.height / 2,
+      active: false
+    };
+
+    const ripples = [];
+    const shapes = [];
+    const archetypes = ['amoeba', 'crystalGlitch', 'scribble', 'eyeCluster', 'spiralWorm'];
+
+    canvas.addEventListener('pointermove', (e) => {
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+      pointer.active = true;
+    });
+
+    canvas.addEventListener('pointerdown', (e) => {
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+      pointer.active = true;
+      shockwave = 1.6;
+
+      triggerClickWeirdSound(e.clientX, e.clientY);
+
+      ripples.push({
+        x: e.clientX,
+        y: e.clientY,
+        r: 12,
+        maxR: Math.max(canvas.width, canvas.height) * 0.75,
+        hue: Math.random() * 360,
+        alpha: 0.95
+      });
+
+      for (let i = 0; i < 3; i++) {
+        if (shapes.length < 65) {
+          shapes.push(createWeirdShape(e.clientX, e.clientY));
+        }
+      }
+    });
+
+    function generateMutantVertices(count) {
+      const pts = [];
+      let currentAngle = Math.random() * Math.PI * 2;
+      for (let i = 0; i < count; i++) {
+        currentAngle += (Math.PI * 2 / count) * (0.3 + Math.random() * 1.4);
+        pts.push({
+          angle: currentAngle,
+          baseDist: 0.25 + Math.random() * 1.15,
+          wobbleAmp: 0.1 + Math.random() * 0.45,
+          wobbleSpeed: 0.02 + Math.random() * 0.08,
+          wobblePhase: Math.random() * Math.PI * 2,
+          hasAntenna: Math.random() < 0.35,
+          antennaLen: 0.3 + Math.random() * 0.7
+        });
+      }
+      return pts;
+    }
+
+    function createWeirdShape(customX, customY) {
+      const type = archetypes[Math.floor(Math.random() * archetypes.length)];
+      const baseSize = 22 + Math.random() * 48;
+      const vertexCount = 4 + Math.floor(Math.random() * 9);
+
+      const x = customX !== undefined ? customX : Math.random() * canvas.width;
+      const y = customY !== undefined ? customY : Math.random() * canvas.height;
+
+      const dashPattern = Math.random() < 0.42
+        ? [2 + Math.random() * 12, 3 + Math.random() * 14, 1 + Math.random() * 5]
+        : [];
+
+      return {
+        type,
+        x,
+        y,
+        vx: (Math.random() - 0.5) * 4,
+        vy: (Math.random() - 0.5) * 4,
+        orbitDir: Math.random() < 0.5 ? -1 : 1,
+        jitter: Math.random() < 0.35 ? 1.5 + Math.random() * 3.5 : 0,
+        baseSize,
+        size: baseSize,
+        sizePhase: Math.random() * Math.PI * 2,
+        sizeSpeed: 0.015 + Math.random() * 0.05,
+        stretchX: 0.6 + Math.random() * 0.95,
+        stretchY: 0.6 + Math.random() * 0.95,
+        hue: Math.floor(Math.random() * 360),
+        hueShift: 45 + Math.floor(Math.random() * 150),
+        hueSpeed: (Math.random() < 0.5 ? -1 : 1) * (0.5 + Math.random() * 1.8),
+        angle: Math.random() * Math.PI * 2,
+        spinSpeed: (Math.random() - 0.5) * 0.07,
+        vertices: generateMutantVertices(vertexCount),
+        styleMode: Math.floor(Math.random() * 4),
+        lineWidth: 1.2 + Math.random() * 3.5,
+        dashPattern,
+        hasChromaticGhost: Math.random() < 0.55
+      };
+    }
+
+    for (let i = 0; i < 28; i++) {
+      shapes.push(createWeirdShape());
+    }
+
+    function drawWarpMesh(centerX, centerY) {
+      const cols = 18;
+      const rows = 12;
+      const cellW = canvas.width / (cols - 1);
+      const cellH = canvas.height / (rows - 1);
+
+      const grid = [];
+      for (let r = 0; r < rows; r++) {
+        const rowPts = [];
+        for (let c = 0; c < cols; c++) {
+          const baseX = c * cellW;
+          const baseY = r * cellH;
+          const dx = baseX - centerX;
+          const dy = baseY - centerY;
+          const dist = Math.hypot(dx, dy) + 1;
+
+          const swirlAngle = Math.sin(time * 1.4 - dist * 0.008) * (0.45 + shockwave * 0.35) * (260 / (dist + 120));
+          const cosA = Math.cos(swirlAngle);
+          const sinA = Math.sin(swirlAngle);
+
+          const waveX = Math.sin(time * 2.2 + r * 0.6 + c * 0.4) * 14;
+          const waveY = Math.cos(time * 1.9 + r * 0.5 - c * 0.7) * 14;
+
+          const wx = centerX + (dx * cosA - dy * sinA) + waveX;
+          const wy = centerY + (dx * sinA + dy * cosA) + waveY;
+          rowPts.push({ x: wx, y: wy, dist });
+        }
+        grid.push(rowPts);
+      }
+
+      ctx.lineWidth = 1;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const p = grid[r][c];
+          const hue = (time * 60 + p.dist * 0.25 + c * 12) % 360;
+          ctx.strokeStyle = `hsla(${hue}, 90%, 58%, 0.22)`;
+
+          if (c < cols - 1) {
+            const right = grid[r][c + 1];
+            ctx.beginPath();
+            ctx.moveTo(p.x, p.y);
+            ctx.lineTo(right.x, right.y);
+            ctx.stroke();
+          }
+          if (r < rows - 1) {
+            const down = grid[r + 1][c];
+            ctx.beginPath();
+            ctx.moveTo(p.x, p.y);
+            ctx.lineTo(down.x, down.y);
+            ctx.stroke();
+          }
+        }
+      }
+    }
+
+    function drawHypnoTunnel(cx, cy) {
+      const rings = 22;
+      const maxRadius = Math.hypot(canvas.width, canvas.height) * 0.65;
+
+      for (let i = 0; i < rings; i++) {
+        const progress = ((i / rings) + time * 0.15) % 1;
+        const radius = Math.pow(progress, 1.3) * maxRadius;
+        if (radius < 4) continue;
+
+        const pullX = (pointer.x - cx) * 0.2 * progress;
+        const pullY = (pointer.y - cy) * 0.2 * progress;
+        const wobbleX = Math.sin(time * 2.3 + i * 0.5) * 32 * progress;
+        const wobbleY = Math.cos(time * 1.8 + i * 0.6) * 32 * progress;
+
+        const rx = cx + pullX + wobbleX;
+        const ry = cy + pullY + wobbleY;
+        const hue = (time * 65 + i * 18 + progress * 130) % 360;
+        const alpha = Math.sin(progress * Math.PI) * 0.55;
+
+        ctx.beginPath();
+        const segments = 36;
+        for (let s = 0; s <= segments; s++) {
+          const a = (s / segments) * Math.PI * 2;
+          const wave =
+            Math.sin(a * 7 + time * 3.5 - i * 0.5) * 0.15 +
+            Math.cos(a * 4 - time * 2.2 + i * 0.35) * 0.11;
+          const r = radius * (1 + wave);
+          const rot = a + time * 0.6 * (i % 2 === 0 ? 1 : -1);
+          const px = rx + Math.cos(rot) * r;
+          const py = ry + Math.sin(rot) * r;
+          if (s === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.strokeStyle = `hsla(${hue}, 100%, 64%, ${alpha})`;
+        ctx.lineWidth = 1.2 + progress * 3.2;
+        ctx.stroke();
+      }
+    }
+
+    function drawKaleidoscope(centerX, centerY) {
+      const symmetry = 8;
+      const sliceAngle = (Math.PI * 2) / symmetry;
+
+      ctx.save();
+      ctx.translate(centerX, centerY);
+
+      for (let i = 0; i < symmetry; i++) {
+        ctx.save();
+        ctx.rotate(i * sliceAngle + time * 0.4);
+
+        for (let mirror = 0; mirror < 2; mirror++) {
+          ctx.save();
+          if (mirror === 1) ctx.scale(1, -1);
+
+          const hue = (time * 95 + i * 38 + mirror * 65) % 360;
+
+          ctx.beginPath();
+          const steps = 14;
+          for (let k = 0; k <= steps; k++) {
+            const t = k / steps;
+            const dist = 20 + t * 230;
+            const sway = Math.sin(time * 4.2 + t * 7.5 - i) * (14 + t * 42);
+            const angleBend = t * 1.4 + Math.sin(time * 1.6);
+            const px = Math.cos(angleBend) * dist;
+            const py = Math.sin(angleBend) * dist + sway;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.strokeStyle = `hsla(${hue}, 100%, 66%, 0.72)`;
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          const nodeDist = 50 + ((Math.sin(time * 2.7 + i) + 1) * 0.5) * 165;
+          const nodeX = Math.cos(0.55) * nodeDist;
+          const nodeY = Math.sin(0.55) * nodeDist + Math.cos(time * 3.2 + i) * 20;
+          ctx.beginPath();
+          ctx.arc(nodeX, nodeY, 4 + Math.sin(time * 5.5 + i) * 2.5, 0, Math.PI * 2);
+          ctx.fillStyle = `hsla(${(hue + 125) % 360}, 100%, 72%, 0.85)`;
+          ctx.fill();
+
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    function updateShapes(vortexX, vortexY) {
+      for (const s of shapes) {
+        const dx = vortexX - s.x;
+        const dy = vortexY - s.y;
+        const dist = Math.hypot(dx, dy) + 1;
+
+        const tangX = (-dy / dist) * 0.045 * s.orbitDir;
+        const tangY = (dx / dist) * 0.045 * s.orbitDir;
+        const pull = dist > 90 ? 0.012 : -0.025;
+
+        s.vx += tangX + (dx / dist) * pull;
+        s.vy += tangY + (dy / dist) * pull;
+
+        if (Math.random() < 0.02) {
+          s.vx += (Math.random() - 0.5) * 2.2;
+          s.vy += (Math.random() - 0.5) * 2.2;
+        }
+
+        const speed = Math.hypot(s.vx, s.vy);
+        const maxSpd = 5.2;
+        if (speed > maxSpd) {
+          s.vx = (s.vx / speed) * maxSpd;
+          s.vy = (s.vy / speed) * maxSpd;
+        }
+
+        s.x += s.vx;
+        s.y += s.vy;
+        s.angle += s.spinSpeed;
+        s.hue = (s.hue + s.hueSpeed + 360) % 360;
+
+        s.sizePhase += s.sizeSpeed;
+        s.size = s.baseSize * (1 + Math.sin(s.sizePhase) * 0.35);
+
+        for (const v of s.vertices) {
+          v.wobblePhase += v.wobbleSpeed;
+        }
+
+        const bound = s.size * 0.7;
+        if (s.x - bound < 0) { s.x = bound; s.vx *= -1; }
+        else if (s.x + bound > canvas.width) { s.x = canvas.width - bound; s.vx *= -1; }
+
+        if (s.y - bound < 0) { s.y = bound; s.vy *= -1; }
+        else if (s.y + bound > canvas.height) { s.y = canvas.height - bound; s.vy *= -1; }
+      }
+    }
+
+    function getLivePoints(s) {
+      return s.vertices.map(v => {
+        const dynamicDist = v.baseDist + Math.sin(v.wobblePhase) * v.wobbleAmp;
+        const r = Math.max(0.1, dynamicDist) * s.size;
+        return {
+          x: Math.cos(v.angle) * r * s.stretchX,
+          y: Math.sin(v.angle) * r * s.stretchY,
+          hasAntenna: v.hasAntenna,
+          antennaLen: v.antennaLen
+        };
+      });
+    }
+
+    function drawSinglePass(s, pts, color1, color2, isGhost) {
+      ctx.setLineDash(s.dashPattern);
+      ctx.lineWidth = isGhost ? 1.5 : s.lineWidth;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      if (s.type === 'amoeba') {
+        ctx.beginPath();
+        const len = pts.length;
+        ctx.moveTo((pts[len - 1].x + pts[0].x) / 2, (pts[len - 1].y + pts[0].y) / 2);
+        for (let i = 0; i < len; i++) {
+          const next = pts[(i + 1) % len];
+          ctx.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + next.x) / 2, (pts[i].y + next.y) / 2);
+        }
+        ctx.closePath();
+        if (!isGhost && s.styleMode % 2 === 0) {
+          ctx.fillStyle = `hsla(${s.hue}, 85%, 60%, 0.24)`;
+          ctx.fill();
+        }
+        ctx.strokeStyle = color1;
+        ctx.stroke();
+
+        if (!isGhost) {
+          ctx.setLineDash([]);
+          for (const p of pts) {
+            if (p.hasAntenna) {
+              const ax = p.x * (1 + p.antennaLen);
+              const ay = p.y * (1 + p.antennaLen);
+              ctx.beginPath();
+              ctx.moveTo(p.x, p.y);
+              ctx.lineTo(ax, ay);
+              ctx.strokeStyle = color2;
+              ctx.lineWidth = 1.5;
+              ctx.stroke();
+
+              ctx.beginPath();
+              ctx.arc(ax, ay, 3, 0, Math.PI * 2);
+              ctx.fillStyle = color2;
+              ctx.fill();
+            }
+          }
+        }
+      } else if (s.type === 'crystalGlitch') {
+        ctx.beginPath();
+        pts.forEach((p, idx) => {
+          if (idx === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        });
+        ctx.closePath();
+        if (!isGhost && s.styleMode === 1) {
+          ctx.fillStyle = `hsla(${s.hue}, 80%, 55%, 0.18)`;
+          ctx.fill();
+        }
+        ctx.strokeStyle = color1;
+        ctx.stroke();
+
+        ctx.beginPath();
+        for (let i = 0; i < pts.length; i++) {
+          const target = pts[(i + 2) % pts.length];
+          ctx.moveTo(pts[i].x, pts[i].y);
+          ctx.lineTo(target.x, target.y);
+        }
+        ctx.strokeStyle = color2;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      } else if (s.type === 'scribble') {
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 0; i < pts.length; i++) {
+          const p1 = pts[i];
+          const p2 = pts[(i + 1) % pts.length];
+          const p3 = pts[(i + 2) % pts.length];
+          ctx.bezierCurveTo(p1.x * 1.4, p1.y * 1.4, p2.x * -1.1, p2.y * -1.1, p3.x, p3.y);
+        }
+        ctx.strokeStyle = color1;
+        ctx.stroke();
+      } else if (s.type === 'eyeCluster') {
+        ctx.beginPath();
+        pts.forEach((p, idx) => {
+          if (idx === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        });
+        ctx.closePath();
+        ctx.strokeStyle = color1;
+        ctx.stroke();
+
+        if (!isGhost) {
+          ctx.setLineDash([]);
+          const pupilOffset = Math.sin(s.sizePhase * 2) * (s.size * 0.15);
+          ctx.beginPath();
+          ctx.arc(pupilOffset, 0, s.size * 0.28, 0, Math.PI * 2);
+          ctx.strokeStyle = color2;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(pupilOffset * 1.3, 0, s.size * 0.12, 0, Math.PI * 2);
+          ctx.fillStyle = color1;
+          ctx.fill();
+        }
+      } else if (s.type === 'spiralWorm') {
+        ctx.beginPath();
+        const steps = 28;
+        for (let i = 0; i < steps; i++) {
+          const t = i / steps;
+          const a = t * Math.PI * 4 + Math.sin(s.sizePhase + t * 5);
+          const r = t * s.size * 0.85;
+          const px = Math.cos(a) * r * s.stretchX;
+          const py = Math.sin(a) * r * s.stretchY;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.strokeStyle = color1;
+        ctx.stroke();
+      }
+    }
+
+    function drawWeirdShape(s) {
+      const color1 = `hsl(${s.hue}, 88%, 65%)`;
+      const color2 = `hsl(${(s.hue + s.hueShift) % 360}, 95%, 68%)`;
+      const pts = getLivePoints(s);
+
+      const jx = s.jitter ? (Math.random() - 0.5) * s.jitter : 0;
+      const jy = s.jitter ? (Math.random() - 0.5) * s.jitter : 0;
+
+      if (s.hasChromaticGhost) {
+        ctx.save();
+        ctx.translate(s.x + jx + 6, s.y + jy - 5);
+        ctx.rotate(s.angle + 0.1);
+        drawSinglePass(s, pts, `hsla(${(s.hue + 180) % 360}, 100%, 62%, 0.48)`, color2, true);
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.translate(s.x + jx, s.y + jy);
+      ctx.rotate(s.angle);
+      drawSinglePass(s, pts, color1, color2, false);
+      ctx.restore();
+    }
+
+    function updateAndDrawRipples() {
+      for (let i = ripples.length - 1; i >= 0; i--) {
+        const rp = ripples[i];
+        rp.r += 15 + shockwave * 8;
+        rp.alpha -= 0.015;
+        rp.hue = (rp.hue + 4.5) % 360;
+
+        if (rp.alpha <= 0 || rp.r > rp.maxR) {
+          ripples.splice(i, 1);
+          continue;
+        }
+
+        ctx.save();
+        ctx.beginPath();
+        const pts = 48;
+        for (let k = 0; k <= pts; k++) {
+          const a = (k / pts) * Math.PI * 2;
+          const warp = Math.sin(a * 11 + time * 13) * 16 * rp.alpha;
+          const x = rp.x + Math.cos(a) * (rp.r + warp);
+          const y = rp.y + Math.sin(a) * (rp.r + warp);
+          if (k === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.strokeStyle = `hsla(${rp.hue}, 100%, 68%, ${rp.alpha})`;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    function drawRealityGlitches() {
+      if (Math.random() < 0.025 && glitchTimer <= 0) {
+        glitchTimer = 2 + Math.floor(Math.random() * 3);
+      }
+      if (Math.random() < 0.008 && invertTimer <= 0) {
+        invertTimer = 2;
+      }
+
+      if (glitchTimer > 0) {
+        glitchTimer--;
+        const slices = 5 + Math.floor(Math.random() * 6);
+        for (let i = 0; i < slices; i++) {
+          const sy = Math.random() * canvas.height;
+          const sh = 6 + Math.random() * 30;
+          const shiftX = (Math.random() - 0.5) * 85;
+
+          try {
+            const imgData = ctx.getImageData(0, sy, canvas.width, sh);
+            ctx.putImageData(imgData, shiftX, sy);
+          } catch (_) {}
+
+          ctx.fillStyle = `hsla(${Math.random() * 360}, 100%, 60%, 0.2)`;
+          ctx.fillRect(0, sy, canvas.width, sh);
+        }
+      }
+
+      if (invertTimer > 0) {
+        invertTimer--;
+        ctx.save();
+        ctx.globalCompositeOperation = 'difference';
+        ctx.fillStyle = `hsl(${(time * 180) % 360}, 100%, 55%)`;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.restore();
+      }
+    }
+
+    function animate() {
+      const dt = 0.016;
+      time += dt;
+      shockwave *= 0.93;
+
+      // Шаг генеративной музыки (немного хаотично меняем интервал)
+      stepTimer += dt;
+      const stepInterval = 0.14 + (Math.sin(time * 2.7) + 1) * 0.07;
+      if (stepTimer >= stepInterval) {
+        stepTimer = 0;
+        triggerWeirdMusicStep();
+      }
+
+      ctx.fillStyle = 'rgba(4, 4, 10, 0.17)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const cx = canvas.width / 2;
+      const cy = canvas.height / 2;
+      const focusX = pointer.active ? cx + (pointer.x - cx) * 0.45 : cx + Math.cos(time) * 85;
+      const focusY = pointer.active ? cy + (pointer.y - cy) * 0.45 : cy + Math.sin(time * 1.3) * 85;
+
+      updateShapes(focusX, focusY);
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      drawWarpMesh(focusX, focusY);
+      drawHypnoTunnel(cx, cy);
+      drawKaleidoscope(focusX, focusY);
+      for (const s of shapes) {
+        drawWeirdShape(s);
+      }
+      updateAndDrawRipples();
+      ctx.restore();
+
+      drawRealityGlitches();
+
+      requestAnimationFrame(animate);
+    }
+
+    animate();
+  </script>
+</body>
+</html>
